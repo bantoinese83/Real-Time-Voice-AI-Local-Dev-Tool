@@ -107,6 +107,7 @@ class VoiceAIPipeline:
             in_queue=self._audio_q,
             out_queue=self._speech_q,
             interrupt_event=self._interrupt,
+            on_audio_level_callback=self._ui.update_audio_level,
         )
 
         def _on_stt_echo():
@@ -227,57 +228,62 @@ class VoiceAIPipeline:
 
     async def run(self) -> None:
         """Start the pipeline and wait for signals."""
-        self._ui.init()
-        self._ui.banner()
+        self._ui.init({
+            "model": self._cfg.llm.model,
+            "stt": self._cfg.stt.model_size,
+            "tts": self._cfg.tts.voice
+        })
 
-        # Summary
-        self._ui.info(f"LLM model:  {self._cfg.llm.model}")
-        self._ui.info(f"STT model:  {self._cfg.stt.model_size}")
-        self._ui.info(f"TTS voice:  {self._cfg.tts.voice}")
-        self._ui.info(f"Sample rate: {self._cfg.audio.sample_rate} Hz")
-        self._ui.info(f"TTS rate:   {self._cfg.tts.output_sample_rate} Hz")
-        self._ui.info("")
+        with self._ui:
+            # Summary (now handled by dashboard, but logging for posterity)
+            logger.info("LLM model:  %s", self._cfg.llm.model)
+            self._ui.info(f"LLM model:  {self._cfg.llm.model}")
+            self._ui.info(f"STT model:  {self._cfg.stt.model_size}")
+            self._ui.info(f"TTS voice:  {self._cfg.tts.voice}")
+            self._ui.info(f"Sample rate: {self._cfg.audio.sample_rate} Hz")
+            self._ui.info(f"TTS rate:   {self._cfg.tts.output_sample_rate} Hz")
+            self._ui.info("")
 
-        self._init_stages()
-        await self._warmup()
+            self._init_stages()
+            await self._warmup()
 
-        self._ui.info("")
-        self._ui.info("Starting pipeline stages …")
+            self._ui.info("")
+            self._ui.info("Starting pipeline stages …")
 
-        stages: list[PipelineStage | None] = [
-            self._capture,
-            self._vad,
-            self._stt,
-            self._llm,
-            self._tts,
-            self._playback,
-        ]
-        for stage in stages:
-            if stage:
-                await stage.start()
+            stages: list[PipelineStage | None] = [
+                self._capture,
+                self._vad,
+                self._stt,
+                self._llm,
+                self._tts,
+                self._playback,
+            ]
+            for stage in stages:
+                if stage:
+                    await stage.start()
 
-        self._set_state(PipelineState.LISTENING)
-        self._ui.info("")
-        self._ui.status(PipelineState.LISTENING, "Ready — speak now!")
+            self._set_state(PipelineState.LISTENING)
+            self._ui.info("")
+            self._ui.status(PipelineState.LISTENING, "Ready — speak now!")
 
-        self._conversation_monitor = asyncio.create_task(
-            self._monitor_conversation(), name="monitor"
-        )
+            self._conversation_monitor = asyncio.create_task(
+                self._monitor_conversation(), name="monitor"
+            )
 
-        # Shutdown handling
-        shutdown_event = asyncio.Event()
+            # Shutdown handling
+            shutdown_event = asyncio.Event()
 
-        def _on_signal():
-            self._ui.info("\nShutdown signal received …")
-            shutdown_event.set()
+            def _on_signal():
+                self._ui.info("\nShutdown signal received …")
+                shutdown_event.set()
 
-        loop = asyncio.get_event_loop()
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            with contextlib.suppress(NotImplementedError):
-                loop.add_signal_handler(sig, _on_signal)
+            loop = asyncio.get_event_loop()
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                with contextlib.suppress(NotImplementedError):
+                    loop.add_signal_handler(sig, _on_signal)
 
-        await shutdown_event.wait()
-        await self._shutdown()
+            await shutdown_event.wait()
+            await self._shutdown()
 
     async def _shutdown(self) -> None:
         """Graceful shutdown sequence."""

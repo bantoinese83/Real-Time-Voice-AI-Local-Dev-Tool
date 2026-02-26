@@ -18,7 +18,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 import numpy as np
 
@@ -58,8 +58,8 @@ class VADProcessor(PipelineStage):
         "_speech_started_during_playback",
         "_noise_floor_rms",
         "_barge_in_energy_gate",
-        "_debug_last_log",
         "_debug_frame_count",
+        "_on_level_cb",
     )
 
     def __init__(
@@ -69,12 +69,14 @@ class VADProcessor(PipelineStage):
         in_queue: asyncio.Queue[np.ndarray],
         out_queue: asyncio.Queue[np.ndarray],
         interrupt_event: threading.Event,
+        on_audio_level_callback: Callable[[float], None] | None = None,
     ) -> None:
         self._audio_cfg = audio_config
         self._vad_cfg = vad_config
         self._in_q = in_queue
         self._out_q = out_queue
         self._interrupt = interrupt_event
+        self._on_level_cb = on_audio_level_callback
 
         self._task: asyncio.Task | None = None
         self._model: Any = None
@@ -258,7 +260,10 @@ class VADProcessor(PipelineStage):
 
             # Dynamic Noise Floor Drift (Leaky Integrator)
             # Slowly adapt to the environment if it's quiet and we aren't playing audio
-            rms = np.sqrt(np.mean(frame_f32 ** 2))
+            rms = float(np.sqrt(np.mean(frame_f32 ** 2)))
+            if self._on_level_cb:
+                self._on_level_cb(rms)
+
             if not self._playback_active and prob < 0.2:
                 alpha = 0.005  # Slow drift ~2-3 seconds to adapt
                 self._noise_floor_rms = (1.0 - alpha) * self._noise_floor_rms + alpha * rms

@@ -1,110 +1,228 @@
 """
-terminal.py — Rich-powered terminal user interface.
+terminal.py — Rich-powered dashboard for the Real-Time Voice AI.
+
+Features:
+- Fixed layout with Header, Body (Transcript + Stats), and Footer (Status + Meter).
+- Live updates for audio levels and pipeline state.
+- Scroll-back history for the conversation.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import time
+from collections import deque
+from typing import TYPE_CHECKING, Any
+
+from stages.base import PipelineState
 
 if TYPE_CHECKING:
     from rich.console import Console
-
-    from stages.base import PipelineState
+    from rich.live import Live
 
 
 class TerminalUI:
-    """Rich-powered terminal UI with live status updates."""
-
-    __slots__ = ("_console",)
+    """Rich-powered dashboard for real-time voice interaction."""
 
     def __init__(self) -> None:
         self._console: Console | None = None
+        self._live: Live | None = None
+        
+        # UI State
+        self._state = PipelineState.INITIALIZING
+        self._detail = "Starting up..."
+        self._history = deque(maxlen=15)  # Keep last 15 messages
+        self._metrics: dict[str, str] = {}
+        self._audio_level = 0.0
+        self._start_time = time.monotonic()
+        self._config_info: dict[str, str] = {}
 
-    def init(self) -> None:
+    def init(self, config_info: dict[str, str] | None = None) -> None:
+        """Initialize the Rich console and setup the live display."""
+        if config_info:
+            self._config_info = config_info
+            
         try:
             from rich.console import Console
+            from rich.live import Live
+            from rich.theme import Theme
 
-            self._console = Console()
+            custom_theme = Theme({
+                "user": "bold #00ff7f",  # Spring Green
+                "ai": "bold #1e90ff",    # Dodger Blue
+                "metric": "dim cyan",
+                "status.listening": "bold green",
+                "status.processing": "bold yellow",
+                "status.speaking": "bold blue",
+                "status.interrupted": "bold red",
+            })
+
+            self._console = Console(theme=custom_theme)
+            self._live = Live(self._render(), console=self._console, refresh_per_second=12, transient=False)
         except ImportError:
-            pass
+            self._console = None
+            self._live = None
+
+    def __enter__(self) -> TerminalUI:
+        if self._live:
+            self._live.start()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        if self._live:
+            self._live.stop()
+
+    def _render(self) -> Any:
+        """Compose the full dashboard layout."""
+        from rich.layout import Layout
+        from rich.panel import Panel
+        from rich.table import Table
+        from rich.text import Text
+        from rich.columns import Columns
+        from rich.align import Align
+        
+        layout = Layout()
+        layout.split_column(
+            Layout(name="header", size=3),
+            Layout(name="body", minimum_size=10),
+            Layout(name="footer", size=3),
+        )
+        
+        # --- Header ---
+        header_table = Table.grid(expand=True)
+        header_table.add_column(justify="left", ratio=1)
+        header_table.add_column(justify="right", ratio=1)
+        
+        title = Text.assemble(
+            ("🎙️  Real-Time Voice AI", "bold bright_blue"),
+            ("  v1.2", "dim")
+        )
+        
+        runtime = time.monotonic() - self._start_time
+        info = f"[dim]Uptime: {runtime:.1f}s | LLM: {self._config_info.get('model', 'N/A')}[/]"
+        
+        header_table.add_row(title, info)
+        layout["header"].update(Panel(header_table, style="blue", border_style="blue"))
+        
+        # --- Body ---
+        layout["body"].split_row(
+            Layout(name="transcript", ratio=2),
+            Layout(name="stats", ratio=1),
+        )
+        
+        # Transcript View
+        transcript_grid = Table.grid(expand=True, padding=(0, 1))
+        for role, text in self._history:
+            if role == "You":
+                style, icon = "user", "👤"
+            elif role == "AI":
+                style, icon = "ai", "🤖"
+            else:
+                style, icon = "bold red", "⚠️"
+            
+            transcript_grid.add_row(f"[{style}]{icon} {role}:[/] {text}")
+            
+        layout["transcript"].update(Panel(transcript_grid, title="Conversation History", border_style="dim"))
+        
+        # Stats Panel
+        stats_table = Table.grid(expand=True, padding=(0, 1))
+        stats_table.add_column(style="metric")
+        stats_table.add_column(justify="right")
+        
+        for label, val in self._metrics.items():
+            stats_table.add_row(label, val)
+            
+        layout["stats"].update(Panel(stats_table, title="Latency & Engine", border_style="dim"))
+        
+        # --- Footer ---
+        footer_cols = []
+        
+        # VAD / Status
+        state_name = self._state.name if hasattr(self._state, "name") else str(self._state)
+        state_color = {
+            "LISTENING": "green",
+            "PROCESSING": "yellow",
+            "SPEAKING": "blue",
+            "INTERRUPTED": "red",
+            "WARMING_UP": "magenta",
+        }.get(state_name, "white")
+        
+        status_text = Text.assemble(
+            ("⬤ ", state_color),
+            (f"{state_name}", f"bold {state_color}"),
+            (f"  |  {self._detail}" if self._detail else "")
+        )
+        footer_cols.append(status_text)
+        
+        # Volume Meter
+        meter_width = 30
+        filled = int(self._audio_level * meter_width * 5)  # Scaled for visibility
+        filled = min(meter_width, filled)
+        meter = "[" + "━" * filled + " " * (meter_width - filled) + "]"
+        meter_color = "green" if self._audio_level < 0.1 else ("yellow" if self._audio_level < 0.2 else "red")
+        
+        footer_cols.append(Align.right(Text(f"Mic: {meter} {self._audio_level:.4f}", style=meter_color)))
+        
+        layout["footer"].update(Panel(Columns(footer_cols, expand=True), border_style="bright_blue"))
+        
+        return layout
+
+    def refresh(self) -> None:
+        """Trigger a UI re-render."""
+        if self._live:
+            self._live.update(self._render())
 
     def banner(self) -> None:
-        if not self._console:
-            print("\n🎙️  Real-Time Voice AI — Local Dev Tool")
-            print("=" * 50)
-            print("Speak into your microphone. Press Ctrl+C to quit.\n")
-            return
-
-        from rich.panel import Panel
-        from rich.text import Text
-
-        banner_text = Text()
-        banner_text.append("🎙️  Real-Time Voice AI", style="bold cyan")
-        banner_text.append(" — Local Dev Tool\n", style="dim")
-        banner_text.append(
-            "Speak into your microphone. Press Ctrl+C to quit.",
-            style="italic",
-        )
-
-        self._console.print(
-            Panel(
-                banner_text,
-                border_style="bright_blue",
-                padding=(1, 2),
-            )
-        )
+        """No-op in Dashboard mode, but kept for compatibility."""
+        pass
 
     def status(self, state: PipelineState, detail: str = "") -> None:
-        icons = {
-            "INITIALIZING": "⚙️",
-            "WARMING_UP": "🔥",
-            "LISTENING": "👂",
-            "PROCESSING": "🧠",
-            "SPEAKING": "🔊",
-            "INTERRUPTED": "⚡",
-            "SHUTTING_DOWN": "👋",
-        }
-        # We use .name to handle the enum if it's passed or just a string
-        state_name = state.name if hasattr(state, "name") else str(state)
-        icon = icons.get(state_name, "•")
-        msg = f"  {icon}  {state_name}"
-        if detail:
-            msg += f"  │  {detail}"
-
-        if self._console:
-            from rich.text import Text
-
-            t = Text(msg)
-            self._console.print(t, highlight=False)
-        else:
+        self._state = state
+        self._detail = detail
+        if not self._live:
+            # Fallback for simple print
+            icon = "•"
+            state_name = state.name if hasattr(state, "name") else str(state)
+            msg = f"  {icon}  {state_name}  │  {detail}"
             print(msg)
+        else:
+            self.refresh()
+
+    def update_audio_level(self, level: float) -> None:
+        # Smooth the levels slightly for the UI
+        alpha = 0.3
+        self._audio_level = (1.0 - alpha) * self._audio_level + alpha * level
+        self.refresh()
 
     def user_said(self, text: str) -> None:
-        if self._console:
-            self._console.print(f"  [bold green]You:[/]  {text}")
-        else:
-            print(f"  You:  {text}")
+        # Remove "User murmured:" or similar if needed, or just append
+        self._history.append(("You", text))
+        self.refresh()
 
     def ai_said(self, text: str) -> None:
-        if self._console:
-            self._console.print(f"  [bold blue]AI:[/]   {text}")
-        else:
-            print(f"  AI:   {text}")
+        self._history.append(("AI", text))
+        self.refresh()
 
     def metric(self, label: str, value: str) -> None:
-        if self._console:
-            self._console.print(f"  [dim]  ⏱  {label}: {value}[/]", highlight=False)
-        else:
-            print(f"    ⏱  {label}: {value}")
+        self._metrics[label] = value
+        self.refresh()
 
     def error(self, msg: str) -> None:
-        if self._console:
-            self._console.print(f"  [bold red]ERROR:[/] {msg}")
-        else:
-            print(f"  ERROR: {msg}")
+        self._history.append(("ERROR", msg))
+        if self._console and not self._live:
+            self._console.print(f"[bold red]ERROR:[/] {msg}")
+        self.refresh()
 
     def info(self, msg: str) -> None:
-        if self._console:
-            self._console.print(f"  [dim]{msg}[/]")
-        else:
-            print(f"  {msg}")
+        if not self._live:
+            if self._console:
+                self._console.print(f"[dim]{msg}[/]")
+            else:
+                print(msg)
+        # We don't always add info to history to keep it clean, 
+        # but could if it's important.
+
+    def clear(self) -> None:
+        """Reset the UI state."""
+        self._history.clear()
+        self._metrics.clear()
+        self.refresh()
