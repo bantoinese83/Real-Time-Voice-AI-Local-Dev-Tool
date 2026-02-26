@@ -1,0 +1,78 @@
+[project]
+name = "local-voice-ai"
+version = "1.0.0"
+description = "Real-time voice AI pipeline — fully local, sub-second latency"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [
+    { name = "Local Voice AI" },
+]
+
+# ── PEP 621 Core Dependencies ──────────────────────────────────────────
+dependencies = [
+    # Core Audio I/O
+    "sounddevice>=0.4.6",
+    "numpy>=1.26.0,<2.0",
+    "soundfile>=0.12.1",
+
+    # Voice Activity Detection
+    "torch>=2.0.0",
+
+    # Speech-to-Text (fallback)
+    "faster-whisper>=1.0.0",
+
+    # Text-to-Speech (fallback)
+    "kokoro>=0.9.4",
+    "misaki[en]>=0.4.0",
+
+    # LLM Client
+    "httpx>=0.27.0",
+
+    # Utilities
+    "aiofiles>=23.2.0",
+    "rich>=13.7.0",
+    "huggingface-hub>=0.20.0",
+]
+
+# ── Optional Dependency Groups ─────────────────────────────────────────
+[project.optional-dependencies]
+# Apple Silicon MLX acceleration: pip install .[mlx]
+mlx = [
+    "mlx>=0.12.0",
+    "mlx-whisper>=0.4.0",
+    "mlx-audio>=0.2.0",
+]
+# ONNX TTS backend: pip install .[onnx]
+onnx = [
+    "kokoro-onnx>=0.4.0",
+]
+# Development tools: pip install .[dev]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.4",
+    "mypy>=1.10",
+]
+# All optional backends: pip install .[all]
+all = [
+    "local-voice-ai[mlx,onnx,dev]",
+]
+
+[project.scripts]
+voice-ai = "main:main"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "B", "A", "SIM", "TCH"]
+ignore = ["E501"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"

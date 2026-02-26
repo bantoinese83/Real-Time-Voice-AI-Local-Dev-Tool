@@ -1,0 +1,23 @@
+# ── Core Audio I/O ──────────────────────────────────
+sounddevice>=0.4.6
+numpy>=1.26.0,<2.0
+
+# ── Voice Activity Detection ────────────────────────
+silero-vad>=5.1
+
+# ── Speech-to-Text ──────────────────────────────────
+faster-whisper>=1.0.0
+
+# ── Text-to-Speech ──────────────────────────────────
+kokoro>=0.9.4
+soundfile>=0.12.1
+misaki[en]>=0.4.0
+
+# ── LLM Client ──────────────────────────────────────
+httpx>=0.27.0
+
+# ── Concurrency & Utilities ─────────────────────────
+aiofiles>=23.2.0
+
+# ── Dev UI (optional — Gradio dashboard) ────────────
+rich>=13.7.0
