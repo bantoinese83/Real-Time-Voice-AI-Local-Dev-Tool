@@ -30,11 +30,13 @@ class TerminalUI:
         # UI State
         self._state = PipelineState.INITIALIZING
         self._detail = "Starting up..."
-        self._history = deque(maxlen=15)  # Keep last 15 messages
+        self._history = deque(maxlen=20)  # Keep last 20 messages
+        self._logs = deque(maxlen=30)     # Keep last 30 system logs
         self._metrics: dict[str, str] = {}
         self._audio_level = 0.0
         self._start_time = time.monotonic()
         self._config_info: dict[str, str] = {}
+        self._last_render_time = 0.0
 
     def init(self, config_info: dict[str, str] | None = None) -> None:
         """Initialize the Rich console and setup the live display."""
@@ -57,7 +59,16 @@ class TerminalUI:
             })
 
             self._console = Console(theme=custom_theme)
-            self._live = Live(self._render(), console=self._console, refresh_per_second=12, transient=False)
+            self._live = Live(
+                self._render(), 
+                console=self._console, 
+                refresh_per_second=10, 
+                transient=True,  # Clean up on exit
+                screen=True      # Full screen mode to prevent scrolling artifacts
+            )
+            
+            # Hook into python logging
+            self._setup_logging()
         except ImportError:
             self._console = None
             self._live = None
@@ -70,6 +81,33 @@ class TerminalUI:
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         if self._live:
             self._live.stop()
+        if self._console:
+            self._console.clear()
+
+    def _setup_logging(self) -> None:
+        """Redirect standard logging to the UI log panel and silence terminal output."""
+        import logging
+        
+        root = logging.getLogger()
+        
+        # Remove existing stream handlers that would break our layout
+        for h in root.handlers[:]:
+            if isinstance(h, logging.StreamHandler):
+                root.removeHandler(h)
+
+        class UIHandler(logging.Handler):
+            def __init__(self, ui: TerminalUI):
+                super().__init__()
+                self.ui = ui
+            
+            def emit(self, record):
+                msg = self.format(record)
+                self.ui.info(msg)
+
+        handler = UIHandler(self)
+        handler.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+        root.addHandler(handler)
+        root.propagate = False
 
     def _render(self) -> Any:
         """Compose the full dashboard layout."""
@@ -83,7 +121,8 @@ class TerminalUI:
         layout = Layout()
         layout.split_column(
             Layout(name="header", size=3),
-            Layout(name="body", minimum_size=10),
+            Layout(name="body", ratio=3),
+            Layout(name="logs", ratio=1),
             Layout(name="footer", size=3),
         )
         
@@ -133,6 +172,12 @@ class TerminalUI:
             
         layout["stats"].update(Panel(stats_table, title="Latency & Engine", border_style="dim"))
         
+        # --- Logs ---
+        log_text = Text()
+        for log in self._logs:
+            log_text.append(f"• {log}\n", "dim")
+        layout["logs"].update(Panel(log_text, title="System Logs", border_style="dim"))
+        
         # --- Footer ---
         footer_cols = []
         
@@ -167,9 +212,12 @@ class TerminalUI:
         return layout
 
     def refresh(self) -> None:
-        """Trigger a UI re-render."""
-        if self._live:
+        """Trigger a UI re-render, with rate limiting."""
+        now = time.monotonic()
+        # Cap refreshes to 15fps to avoid CPU spike on high-freq VAD updates
+        if self._live and (now - self._last_render_time) > 0.06:
             self._live.update(self._render())
+            self._last_render_time = now
 
     def banner(self) -> None:
         """No-op in Dashboard mode, but kept for compatibility."""
@@ -213,13 +261,18 @@ class TerminalUI:
         self.refresh()
 
     def info(self, msg: str) -> None:
+        clean_msg = str(msg).strip()
+        if not clean_msg:
+            return
+            
+        self._logs.append(clean_msg)
         if not self._live:
             if self._console:
-                self._console.print(f"[dim]{msg}[/]")
+                self._console.print(f"[dim]{clean_msg}[/]")
             else:
-                print(msg)
-        # We don't always add info to history to keep it clean, 
-        # but could if it's important.
+                print(clean_msg)
+        else:
+            self.refresh()
 
     def clear(self) -> None:
         """Reset the UI state."""
